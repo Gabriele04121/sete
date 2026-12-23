@@ -55,9 +55,12 @@ export function leggiLuoghi(json) {
   const perTitolo = new Map();
   for (const el of json.elements || []) {
     const t = el.tags || {};
-    const lat = el.lat ?? el.center?.lat;
-    const lon = el.lon ?? el.center?.lon;
-    if (lat == null || lon == null || !t.name || !t.wikipedia || !notevole(t)) continue;
+    // Overpass può restituire bounds senza center quando si chiede "out ... bb".
+    // Il centro è il punto medio del riquadro, anche quando il server lo omette.
+    const b = el.bounds;
+    const lat = el.lat ?? el.center?.lat ?? (b ? (b.minlat + b.maxlat) / 2 : null);
+    const lon = el.lon ?? el.center?.lon ?? (b ? (b.minlon + b.maxlon) / 2 : null);
+    if (!Number.isFinite(lat) || !Number.isFinite(lon) || !t.name || !t.wikipedia || !notevole(t)) continue;
     if (!/^[a-z-]{2,12}:.+/.test(t.wikipedia)) continue;
     let raggio = 0;
     if (el.bounds) {
