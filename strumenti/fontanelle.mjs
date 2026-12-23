@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 
 const RIQUADRO = '41.65,12.23,42.10,12.86'; // sud, ovest, nord, est: lo stesso di app.js
 const SERVER = [
-  'https://overpass-api.de/api/interpreter',
+  'https://ovp.dresel.systems/api/interpreter',
   'https://overpass.private.coffee/api/interpreter'
 ];
 const FILE = new URL('../fontanelle.json', import.meta.url);
@@ -107,41 +107,59 @@ export function assegnaStrade(punti, json, limite = LIMITE_STRADA) {
   return trovate;
 }
 
-async function chiedi(domanda, attesa) {
+async function chiedi(domanda, attesa, valida = () => true, pause = [0], budget = attesa * SERVER.length) {
   let ultimo;
-  for (const server of SERVER) {
-    try {
-      const r = await fetch(server, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'User-Agent': 'sete-fontanelle/1.0' },
-        body: 'data=' + encodeURIComponent(domanda),
-        signal: AbortSignal.timeout(attesa)
-      });
-      if (!r.ok) throw new Error(server + ': HTTP ' + r.status);
-      return await r.json();
-    } catch (e) { ultimo = e; console.error(String(e)); }
+  const scadenza = Date.now() + budget;
+  for (const ritardo of pause) {
+    if (Date.now() + ritardo >= scadenza) break;
+    if (ritardo) await new Promise(resolve => setTimeout(resolve, ritardo));
+    for (const server of SERVER) {
+      const residuo = scadenza - Date.now();
+      if (residuo <= 0) break;
+      try {
+        const r = await fetch(server, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/x-www-form-urlencoded',
+            'Accept': 'application/json',
+            'User-Agent': 'sete-fontanelle/1.1 (+https://gabriele04121.github.io/sete/)'
+          },
+          body: 'data=' + encodeURIComponent(domanda),
+          signal: AbortSignal.timeout(Math.min(attesa, residuo))
+        });
+        if (!r.ok) throw new Error(server + ': HTTP ' + r.status);
+        let json;
+        try { json = await r.json(); }
+        catch { throw new Error(server + ': risposta non JSON (' + (r.headers.get('content-type') || 'tipo sconosciuto') + ')'); }
+        if (!Array.isArray(json?.elements) || json.remark || !valida(json)) {
+          throw new Error(server + ': risposta incompleta o sospetta');
+        }
+        return json;
+      } catch (e) { ultimo = e; console.error(server + ' — ' + String(e)); }
+    }
   }
-  throw ultimo || new Error('nessun server');
+  throw ultimo || new Error('nessun server / tempo esaurito');
 }
 
 async function principale() {
   let punti = null, jsonStrade = null;
+  let prima = null;
+  try { prima = JSON.parse(await readFile(FILE, 'utf8')); } catch { /* primo giro */ }
+  // Un calo superiore al 40% richiede una verifica manuale prima di sostituire la copia pubblicata.
+  const minimo = Math.max(500, Math.ceil((Array.isArray(prima?.punti) ? prima.punti.length : 0) * 0.6));
   if (process.env.SETE_PROVA) {
     const prova = JSON.parse(await readFile(process.env.SETE_PROVA, 'utf8'));
     punti = leggi(prova.fontanelle);
     jsonStrade = prova.strade;
   } else {
     try {
-      punti = leggi(await chiedi(domandaFontanelle, 120000));
-      if (punti.length < 500) throw new Error('solo ' + punti.length + ' punti, risposta sospetta');
+      punti = leggi(await chiedi(domandaFontanelle, 120000, json => leggi(json).length >= minimo, [0, 30000], 300000));
+      if (punti.length < minimo) throw new Error('solo ' + punti.length + ' punti, risposta sospetta');
     } catch (e) { console.error(String(e)); console.error('Nessun server ha risposto.'); process.exit(1); }
   }
 
-  let prima = null;
-  try { prima = JSON.parse(await readFile(FILE, 'utf8')); } catch { /* primo giro */ }
-
   try {
-    if (!jsonStrade) jsonStrade = await chiedi(domandaStrade, 300000);
+    if (!jsonStrade) jsonStrade = await chiedi(domandaStrade, 300000, json => json.elements.some(w => w.tags?.name && Array.isArray(w.geometry) && w.geometry.length));
     const n = assegnaStrade(punti, jsonStrade);
     console.log('Strade trovate per ' + n + ' punti su ' + punti.length + '.');
     jsonStrade = null; // libera la memoria
