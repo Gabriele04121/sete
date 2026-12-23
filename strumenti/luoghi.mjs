@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 
 const RIQUADRO = '41.65,12.23,42.10,12.86'; // sud, ovest, nord, est: lo stesso di app.js
 const SERVER = [
-  'https://overpass-api.de/api/interpreter',
+  'https://ovp.dresel.systems/api/interpreter',
   'https://overpass.private.coffee/api/interpreter'
 ];
 const FILE = process.env.SETE_USCITA ? new URL(process.env.SETE_USCITA, 'file://' + process.cwd() + '/') : new URL('../luoghi.json', import.meta.url);
@@ -79,32 +79,42 @@ export function leggiLuoghi(json) {
 }
 
 async function principale() {
-  let json = null;
+  let luoghi = null;
+  let prima = null;
+  try { prima = JSON.parse(await readFile(FILE, 'utf8')); } catch { /* primo giro */ }
+  const minimo = Math.max(200, Math.ceil((Array.isArray(prima?.luoghi) ? prima.luoghi.length : 0) * 0.6));
   if (process.env.SETE_PROVA) {
-    json = JSON.parse(await readFile(process.env.SETE_PROVA, 'utf8'));
+    luoghi = leggiLuoghi(JSON.parse(await readFile(process.env.SETE_PROVA, 'utf8')));
   } else {
     for (const server of SERVER) {
       try {
         const r = await fetch(server, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'User-Agent': 'sete-fontanelle/1.0' },
+          headers: {
+            'Content-Type': 'application/x-www-form-urlencoded',
+            'Accept': 'application/json',
+            'User-Agent': 'sete-fontanelle/1.1 (+https://gabriele04121.github.io/sete/)'
+          },
           body: 'data=' + encodeURIComponent(domanda),
           signal: AbortSignal.timeout(330000)
         });
         if (!r.ok) throw new Error(server + ': HTTP ' + r.status);
-        json = await r.json();
+        let json;
+        try { json = await r.json(); }
+        catch { throw new Error(server + ': risposta non JSON (' + (r.headers.get('content-type') || 'tipo sconosciuto') + ')'); }
+        if (!Array.isArray(json?.elements) || json.remark) throw new Error('risposta incompleta');
+        const candidati = leggiLuoghi(json);
+        if (candidati.length < minimo) throw new Error('solo ' + candidati.length + ' luoghi, risposta sospetta');
+        luoghi = candidati;
         break;
-      } catch (e) { console.error(String(e)); }
+      } catch (e) { console.error(server + ': ' + String(e)); }
     }
   }
-  if (!json) { console.error('Nessun server ha risposto: luoghi.json resta com\'era.'); return; }
-  const luoghi = leggiLuoghi(json);
-  if (!process.env.SETE_PROVA && luoghi.length < 200) {
-    console.error('Solo ' + luoghi.length + ' luoghi, risposta sospetta: luoghi.json resta com\'era.');
+  if (!luoghi) {
+    console.error('Nessun server ha fornito luoghi validi: luoghi.json resta com’era.');
+    process.exitCode = 1;
     return;
   }
-  let prima = null;
-  try { prima = JSON.parse(await readFile(FILE, 'utf8')); } catch { /* primo giro */ }
   if (prima && JSON.stringify(prima.luoghi) === JSON.stringify(luoghi)) {
     console.log('Nessuna novità: ' + luoghi.length + ' luoghi, file invariato.');
     return;
